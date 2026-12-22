@@ -44,7 +44,7 @@ test('keeps Render and local app origins available alongside configured web apps
     ADMIN_APP_URL: 'https://admin.example.com',
   });
   for (const origin of [
-    'https://exel-pays-sallary-data-extraction-1.onrender.com',
+    'https://salary-data.onrender.com',
     'https://company.example.com',
     'https://admin.example.com',
     'http://localhost:5000',
@@ -62,7 +62,7 @@ test('only trusts exact origins and uses the configured Render service when supp
   const origins = getAllowedOrigins({ RENDER_EXTERNAL_URL: 'https://payroll.example.com/' });
   assert.ok(origins.has('https://payroll.example.com'));
   for (const origin of [
-    'https://exel-pays-sallary-data-extraction-1.onrender.com',
+    'https://salary-data.onrender.com',
     'https://other.onrender.com',
     'https://payroll.example.com.evil.test',
     'http://localhost:9000',

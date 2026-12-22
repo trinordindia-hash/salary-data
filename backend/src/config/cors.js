@@ -26,7 +26,7 @@ export function getAllowedOrigins({ CLIENT_APP_URL, ADMIN_APP_URL, RENDER_EXTERN
   for (const url of [
     CLIENT_APP_URL,
     ADMIN_APP_URL,
-    RENDER_EXTERNAL_URL || 'https://exel-pays-sallary-data-extraction-1.onrender.com',
+    RENDER_EXTERNAL_URL || 'https://salary-data.onrender.com',
   ]) {
     for (const origin of getAppOrigins(url)) origins.add(origin);
   }
