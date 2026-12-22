@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.local
+backend/.env
+frontend/.env
+admin/.env
+dist/
+.vite/
+.npm/

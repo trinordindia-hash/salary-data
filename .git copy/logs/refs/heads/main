@@ -1,0 +1,4 @@
+0000000000000000000000000000000000000000 7982badebf8078958c0193fc53a1ed8df08323d2 omwagh-kravi <om.wagh@kraviinfotech.com> 1797572011 +0530	clone: from https://github.com/omwagh-kravi/exel-pays-sallary-data-extraction-.git
+7982badebf8078958c0193fc53a1ed8df08323d2 4c479f1a1eec70ab1ba5717c922bf4b6cd221c33 omwagh-kravi <om.wagh@kraviinfotech.com> 1797574309 +0530	commit: first commit
+4c479f1a1eec70ab1ba5717c922bf4b6cd221c33 0d46fae18566b26e2dc8ee875668d3de71639bcc omwagh-kravi <om.wagh@kraviinfotech.com> 1797853417 +0530	commit: deployed
+0d46fae18566b26e2dc8ee875668d3de71639bcc e40ea9e55f465a923269a4c7ec6b744efffe133f omwagh-kravi <om.wagh@kraviinfotech.com> 1797914062 +0530	commit: Accept multiple payroll app origins and select a single password reset URL
