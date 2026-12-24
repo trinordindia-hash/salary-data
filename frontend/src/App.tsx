@@ -35,6 +35,18 @@ type EmployeePage = {
   pages: number;
 };
 
+type NewEmployeeDetails = {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  department: string;
+  designation: string;
+  baseSalary: string;
+  allowances: string;
+  deductions: string;
+};
+
 type ImportPreview = {
   importId: string;
   sourceFileName: string;
@@ -76,6 +88,20 @@ type ImportPreview = {
   };
 };
 
+type DuplicateImport = {
+  _id: string;
+  status: string;
+  createdAt: string;
+  sourceFileName: string;
+  period: string;
+};
+
+type EmployeeDetection = {
+  sourceFileName: string;
+  period: string;
+  employees: ImportPreview['employees'];
+};
+
 const navItems = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/employees', label: 'Employees', icon: BriefcaseBusiness },
@@ -99,6 +125,15 @@ const formatCurrency = (amount: number, currency = 'INR') => {
   } catch {
     return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(amount || 0);
   }
+};
+
+const formatMonthForFilename = (period: string) => {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(period);
+  if (!match) return period;
+  const [, year, month] = match;
+  const monthName = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' })
+    .format(new Date(Date.UTC(Number(year), Number(month) - 1, 1)));
+  return `${monthName}-${year}`;
 };
 
 function ProtectedLayout() {
@@ -492,8 +527,11 @@ function AttendancePage() {
   const [period, setPeriod] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
-  const [createMissingEmployees, setCreateMissingEmployees] = useState(false);
+  const [detection, setDetection] = useState<EmployeeDetection | null>(null);
+  const [newEmployeeDetails, setNewEmployeeDetails] = useState<Record<string, NewEmployeeDetails>>({});
   const [requestError, setRequestError] = useState('');
+  const [importMessage, setImportMessage] = useState('');
+  const [duplicateImport, setDuplicateImport] = useState<DuplicateImport | null>(null);
   const [employeeFilter, setEmployeeFilter] = useState('');
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -520,6 +558,49 @@ function AttendancePage() {
       department: departmentFilter || undefined,
     } })).data,
   });
+  const detectEmployees = useMutation({
+    mutationFn: async () => {
+      if (!file) throw new Error('Choose an .xls or .xlsx file first.');
+      const body = new FormData();
+      body.append('file', file);
+      body.append('period', period);
+      return (await api.post('/attendance/import/detect', body)).data as EmployeeDetection;
+    },
+    onSuccess: (result) => {
+      setPeriod(result.period);
+      setDetection(result);
+      setPreview(null);
+      setRequestError('');
+      setDuplicateImport(null);
+      setNewEmployeeDetails(Object.fromEntries(
+        result.employees.filter((employee) => !employee.existsInCompany).map((employee) => {
+          const [firstName = '', ...lastNameParts] = employee.name.trim().split(/\s+/);
+          return [employee.employeeId, {
+            firstName,
+            lastName: lastNameParts.join(' '),
+            email: '',
+            phone: '',
+            department: employee.department || '',
+            designation: '',
+            baseSalary: '',
+            allowances: '0',
+            deductions: '0',
+          }];
+        })
+      ));
+    },
+    onError: (mutationError) => {
+      const responseData = typeof mutationError === 'object' && mutationError && 'response' in mutationError
+        ? (mutationError as { response?: { data?: { import?: DuplicateImport; message?: string } } }).response?.data
+        : undefined;
+      if (responseData?.import) {
+        setDuplicateImport(responseData.import);
+        setRequestError('');
+        return;
+      }
+      setRequestError(getApiError(mutationError));
+    },
+  });
   const previewImport = useMutation({
     mutationFn: async () => {
       if (!file) throw new Error('Choose an .xls or .xlsx file first.');
@@ -528,17 +609,114 @@ function AttendancePage() {
       body.append('period', period);
       return (await api.post('/attendance/import/preview', body)).data as ImportPreview;
     },
-    onSuccess: (result) => { setPreview(result); setRequestError(''); },
+    onSuccess: (result) => {
+      setPeriod(result.period);
+      setPreview(result);
+      setDetection(null);
+      setImportMessage('');
+      setRequestError('');
+      setDuplicateImport(null);
+      setNewEmployeeDetails(Object.fromEntries(
+        result.employees.filter((employee) => !employee.existsInCompany).map((employee) => {
+          const [firstName = '', ...lastNameParts] = employee.name.trim().split(/\s+/);
+          return [employee.employeeId, {
+            firstName,
+            lastName: lastNameParts.join(' '),
+            email: '',
+            phone: '',
+            department: employee.department || '',
+            designation: '',
+            baseSalary: '',
+            allowances: '0',
+            deductions: '0',
+          }];
+        })
+      ));
+    },
+    onError: (mutationError) => {
+      const responseData = typeof mutationError === 'object' && mutationError && 'response' in mutationError
+        ? (mutationError as { response?: { data?: { import?: DuplicateImport; message?: string } } }).response?.data
+        : undefined;
+      if (responseData?.import) {
+        setDuplicateImport(responseData.import);
+        setRequestError('');
+        return;
+      }
+      setRequestError(getApiError(mutationError));
+    },
+  });
+  const replaceDuplicateImport = useMutation({
+    mutationFn: async () => {
+      if (!duplicateImport) throw new Error('No previous attendance import is selected.');
+      return api.delete(`/attendance/imports/${duplicateImport._id}`);
+    },
+    onSuccess: async () => {
+      setDuplicateImport(null);
+      setRequestError('');
+      await queryClient.invalidateQueries({ queryKey: ['attendance'] });
+      detectEmployees.mutate();
+    },
+    onError: (mutationError) => setRequestError(getApiError(mutationError)),
+  });
+  const saveNewEmployees = useMutation({
+    mutationFn: async () => {
+      if (!detection) throw new Error('Scan the workbook before saving employees.');
+      const employees = detection.employees
+        .filter((employee) => !employee.existsInCompany)
+        .map((employee) => {
+          const details = newEmployeeDetails[employee.employeeId];
+          return {
+            ...details,
+            employeeId: employee.employeeId,
+            email: details.email.trim(),
+            phone: details.phone.trim(),
+            department: details.department.trim() || 'Unassigned',
+            designation: details.designation.trim() || 'Unassigned',
+            baseSalary: Number(details.baseSalary),
+            allowances: Number(details.allowances || 0),
+            deductions: Number(details.deductions || 0),
+          };
+        });
+      return api.post('/employees/bulk', { employees });
+    },
+    onSuccess: () => {
+      setDetection(null);
+      setRequestError('');
+      setNewEmployeeDetails({});
+      previewImport.mutate();
+    },
     onError: (mutationError) => setRequestError(getApiError(mutationError)),
   });
   const confirmImport = useMutation({
     mutationFn: async () => {
       if (!preview) throw new Error('Preview an attendance file before confirming.');
-      return api.post(`/attendance/imports/${preview.importId}/confirm`, { createMissingEmployees });
+      const newEmployees = preview.employees
+        .filter((employee) => !employee.existsInCompany)
+        .map((employee) => {
+          const details = newEmployeeDetails[employee.employeeId];
+          return {
+            ...details,
+            employeeId: employee.employeeId,
+            email: details.email.trim(),
+            phone: details.phone.trim(),
+            department: details.department.trim() || 'Unassigned',
+            designation: details.designation.trim() || 'Unassigned',
+            baseSalary: Number(details.baseSalary),
+            allowances: Number(details.allowances || 0),
+            deductions: Number(details.deductions || 0),
+          };
+        });
+      return api.post(`/attendance/imports/${preview.importId}/confirm`, { newEmployees });
     },
-    onSuccess: async () => {
+    onSuccess: async ({ data: result }) => {
+      const newEmployees = result.newEmployees?.map((employee: { employeeId: string; name: string }) =>
+        `${employee.name} (${employee.employeeId})`
+      ) || [];
+      setImportMessage(`Attendance import confirmed.${newEmployees.length ? ` New employees added: ${newEmployees.join(', ')}.` : ''}`);
       setPreview(null);
+      setDetection(null);
       setFile(null);
+      setNewEmployeeDetails({});
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['attendance'] }),
         queryClient.invalidateQueries({ queryKey: ['employees'] }),
@@ -567,9 +745,27 @@ function AttendancePage() {
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `attendance-import-errors-${preview.period}.csv`;
+    anchor.download = `attendance-import-errors-${formatMonthForFilename(preview.period)}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
+  };
+  const missingEmployeeDetails = (employeeId: string) => {
+    const details = newEmployeeDetails[employeeId];
+    if (!details) return true;
+    return details.firstName.trim().length < 2
+      || details.lastName.trim().length < 2
+      || details.baseSalary === ''
+      || !Number.isFinite(Number(details.baseSalary))
+      || Number(details.baseSalary) < 0
+      || (details.email.trim() !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email.trim()))
+      || (details.phone.trim() !== '' && details.phone.trim().length < 8);
+  };
+  const updateNewEmployeeDetail = (employeeId: string, field: keyof NewEmployeeDetails, value: string) => {
+    setRequestError('');
+    setNewEmployeeDetails((current) => ({
+      ...current,
+      [employeeId]: { ...current[employeeId], [field]: value },
+    }));
   };
 
   return (
@@ -578,11 +774,72 @@ function AttendancePage() {
       <div className="mb-6 rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
         <h2 className="mb-4 text-lg font-semibold">Import attendance workbook</h2>
         <div className="grid gap-3 sm:grid-cols-[180px_1fr_auto]">
-          <label className="text-sm font-medium text-slate-700">Attendance month<input type="month" value={period} onChange={(event) => { setPeriod(event.target.value); setPreview(null); }} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2" /></label>
-          <label className="text-sm font-medium text-slate-700">Excel file (.xls, .xlsx)<input type="file" accept=".xls,.xlsx" onChange={(event) => { setFile(event.target.files?.[0] || null); setPreview(null); }} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" /></label>
-          <button disabled={previewImport.isPending || !file} onClick={() => previewImport.mutate()} className="self-end rounded-xl bg-indigo-600 px-4 py-2.5 font-medium text-white disabled:opacity-50">{previewImport.isPending ? 'Reading…' : 'Preview import'}</button>
+          <label className="text-sm font-medium text-slate-700">Attendance month<input type="month" disabled={replaceDuplicateImport.isPending} value={period} onChange={(event) => { setPeriod(event.target.value); setDetection(null); setPreview(null); setDuplicateImport(null); }} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 disabled:bg-slate-100" /></label>
+          <label className="text-sm font-medium text-slate-700">Excel file (.xls, .xlsx)<input type="file" disabled={replaceDuplicateImport.isPending} accept=".xls,.xlsx" onChange={(event) => { setFile(event.target.files?.[0] || null); setDetection(null); setPreview(null); setDuplicateImport(null); setNewEmployeeDetails({}); setImportMessage(''); }} className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-100" /></label>
+          <button disabled={detectEmployees.isPending || previewImport.isPending || replaceDuplicateImport.isPending || !file} onClick={() => detectEmployees.mutate()} className="self-end rounded-xl bg-indigo-600 px-4 py-2.5 font-medium text-white disabled:opacity-50">{detectEmployees.isPending ? 'Finding employees…' : previewImport.isPending ? 'Analyzing attendance…' : 'Scan workbook'}</button>
         </div>
+        {importMessage && <p role="status" className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">{importMessage}</p>}
         {requestError && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{requestError}</p>}
+        {duplicateImport && <div role="status" className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-4">
+          <p className="font-medium">This workbook was already imported for {duplicateImport.period}.</p>
+          <p className="mt-1 text-sm text-slate-700">{duplicateImport.sourceFileName} · {duplicateImport.status}. Keep the existing data, or remove this import record and only the attendance rows it created, then preview the workbook again. Employee profiles and unrelated attendance will be kept.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button onClick={() => setDuplicateImport(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium">Keep existing data</button>
+            <button disabled={replaceDuplicateImport.isPending} onClick={() => {
+              if (window.confirm(`Remove attendance rows from this import for ${duplicateImport.period} and preview the workbook again? Employee profiles and unrelated attendance will be kept.`)) {
+                replaceDuplicateImport.mutate();
+              }
+            }} className="rounded-lg bg-amber-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">{replaceDuplicateImport.isPending ? 'Replacing…' : 'Replace previous import'}</button>
+          </div>
+        </div>}
+        {detection && <div className="mt-5 rounded-xl border border-slate-200 p-4">
+          <h3 className="font-semibold">Workbook scan · {detection.period}</h3>
+          <p className="mt-1 text-sm text-slate-600">{detection.sourceFileName} · {detection.employees.length} employee(s) detected. Save new employee profiles before analyzing attendance records.</p>
+          <div className="mt-3 divide-y rounded-lg border">
+            {detection.employees.map((employee) => <p key={employee.employeeId} className="flex flex-wrap justify-between gap-2 px-3 py-2 text-sm">
+              <span>{employee.name || 'Name not found'} · {employee.employeeId}</span>
+              <span className={employee.existsInCompany ? 'text-emerald-700' : 'text-amber-700'}>{employee.existsInCompany ? 'Already in company' : 'New employee'}</span>
+            </p>)}
+          </div>
+          {detection.employees.some((employee) => !employee.existsInCompany) && <div className="mt-4 space-y-4">
+            <h4 className="font-medium">Enter details for each new employee</h4>
+            <p className="text-sm text-slate-600">First name, last name, and base salary are required. Email, phone, department, and designation are optional; blank department or designation is saved as “Unassigned.”</p>
+            {detection.employees.filter((employee) => !employee.existsInCompany).map((employee) => {
+              const details = newEmployeeDetails[employee.employeeId];
+              const fields: Array<[keyof NewEmployeeDetails, string, string]> = [
+                ['firstName', 'First name (required)', 'text'],
+                ['lastName', 'Last name (required)', 'text'],
+                ['email', 'Email (optional)', 'email'],
+                ['phone', 'Phone (optional)', 'tel'],
+                ['department', 'Department (optional)', 'text'],
+                ['designation', 'Designation (optional)', 'text'],
+                ['baseSalary', 'Base salary (required)', 'number'],
+                ['allowances', 'Allowances', 'number'],
+                ['deductions', 'Deductions', 'number'],
+              ];
+              return <div key={employee.employeeId} className="rounded-xl border border-amber-200 bg-amber-50/40 p-4">
+                <p className="mb-3 font-medium">{employee.name || 'Name not found'} · {employee.employeeId}</p>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {fields.map(([field, label, type]) => <label key={field} className="text-sm font-medium text-slate-700">{label}
+                    <input type={type} min={type === 'number' ? '0' : undefined} step={type === 'number' ? '0.01' : undefined}
+                      value={details?.[field] ?? ''} onChange={(event) => updateNewEmployeeDetail(employee.employeeId, field, event.target.value)}
+                      className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2" />
+                  </label>)}
+                </div>
+              </div>;
+            })}
+          </div>}
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button disabled={detectEmployees.isPending || previewImport.isPending || saveNewEmployees.isPending || (detection.employees.some((employee) => !employee.existsInCompany) && detection.employees.some((employee) => !employee.existsInCompany && missingEmployeeDetails(employee.employeeId)))} onClick={() => {
+              if (detection.employees.some((employee) => !employee.existsInCompany)) saveNewEmployees.mutate();
+              else previewImport.mutate();
+            }} className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">
+              {saveNewEmployees.isPending ? 'Saving employees…' : previewImport.isPending ? 'Analyzing…' : detection.employees.some((employee) => !employee.existsInCompany) ? 'Save all & analyze workbook' : 'Analyze workbook'}
+            </button>
+            <button disabled={saveNewEmployees.isPending || previewImport.isPending} onClick={() => { setDetection(null); setNewEmployeeDetails({}); }} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium disabled:opacity-50">Cancel scan</button>
+          </div>
+          {detection.employees.some((employee) => !employee.existsInCompany && missingEmployeeDetails(employee.employeeId)) && <p className="mt-2 text-sm text-amber-800">Complete first name, last name, and base salary for each new employee to continue.</p>}
+        </div>}
         {preview && (
           <div className="mt-5 border-t pt-5">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -592,16 +849,38 @@ function AttendancePage() {
                 ['Valid records', preview.counts.validRecords],
                 ['Records with errors', preview.counts.invalidRecords],
                 ['Duplicates', preview.counts.duplicateRecords],
-                ['Unknown employees', preview.counts.unknownEmployees],
+                ['New employees', preview.counts.unknownEmployees],
                 ['Summary mismatches', preview.counts.summaryMismatches],
               ].map(([label, value]) => <div key={label} className="rounded-xl bg-slate-50 p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-xl font-semibold">{value}</p></div>)}
             </div>
-            {preview.counts.unknownEmployees > 0 && (
-              <label className="mt-4 flex items-start gap-2 text-sm text-slate-700">
-                <input type="checkbox" checked={createMissingEmployees} onChange={(event) => setCreateMissingEmployees(event.target.checked)} />
-                Create missing employee profiles from the workbook on confirmation (salary starts at 0 and must be configured).
-              </label>
-            )}
+            {preview.counts.unknownEmployees > 0 && <div className="mt-4 space-y-4">
+              <h3 className="font-semibold">New employees — enter each employee’s details</h3>
+              <p className="text-sm text-slate-600">First name, last name, and base salary are required. Email, phone, department, and designation are optional; blank department or designation is saved as “Unassigned.”</p>
+              {preview.employees.filter((employee) => !employee.existsInCompany).map((employee) => {
+                const details = newEmployeeDetails[employee.employeeId];
+                const fields: Array<[keyof NewEmployeeDetails, string, string]> = [
+                  ['firstName', 'First name (required)', 'text'],
+                  ['lastName', 'Last name (required)', 'text'],
+                  ['email', 'Email (optional)', 'email'],
+                  ['phone', 'Phone (optional)', 'tel'],
+                  ['department', 'Department (optional)', 'text'],
+                  ['designation', 'Designation (optional)', 'text'],
+                  ['baseSalary', 'Base salary (required)', 'number'],
+                  ['allowances', 'Allowances', 'number'],
+                  ['deductions', 'Deductions', 'number'],
+                ];
+                return <div key={employee.employeeId} className="rounded-xl border border-amber-200 bg-amber-50/40 p-4">
+                  <p className="mb-3 font-medium">{employee.name || 'Name not found'} · {employee.employeeId} <span className="text-sm text-amber-800">New employee</span></p>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {fields.map(([field, label, type]) => <label key={field} className="text-sm font-medium text-slate-700">{label}
+                      <input type={type} min={type === 'number' ? '0' : undefined} step={type === 'number' ? '0.01' : undefined}
+                        value={details?.[field] ?? ''} onChange={(event) => updateNewEmployeeDetail(employee.employeeId, field, event.target.value)}
+                        className="mt-1 block w-full rounded-lg border border-slate-200 bg-white px-3 py-2" />
+                    </label>)}
+                  </div>
+                </div>;
+              })}
+            </div>}
             {preview.summaryTotals && preview.dailyTotals && <div className="mt-4 overflow-x-auto rounded-xl border">
               <table className="min-w-full text-left text-sm">
                 <thead className="bg-slate-50"><tr>{['Employee ID', 'Employee', 'Present', 'Absent', 'Company match'].map((name) => <th key={name} className="px-3 py-2">{name}</th>)}</tr></thead>
@@ -610,7 +889,7 @@ function AttendancePage() {
                   <td className="px-3 py-2">{employee.name || 'Name not found'}</td>
                   <td className="px-3 py-2">{employee.summary.present ?? '—'}</td>
                   <td className="px-3 py-2">{employee.summary.absent ?? '—'}</td>
-                  <td className={`px-3 py-2 ${employee.existsInCompany ? 'text-emerald-700' : 'text-amber-700'}`}>{employee.existsInCompany ? 'Matched' : 'Not found in company'}</td>
+                  <td className={`px-3 py-2 ${employee.existsInCompany ? 'text-emerald-700' : 'text-amber-700'}`}>{employee.existsInCompany ? 'Matched' : 'New employee — details required'}</td>
                 </tr>)}</tbody>
                 <tfoot className="border-t bg-slate-50 font-semibold"><tr><td className="px-3 py-2" colSpan={2}>Workbook summary / daily total</td><td className="px-3 py-2">{preview.summaryTotals.present} / {preview.dailyTotals.present}</td><td className="px-3 py-2">{preview.summaryTotals.absent} / {preview.dailyTotals.absent}</td><td className="px-3 py-2">{preview.summaryMismatches.length ? 'Mismatch' : 'Match'}</td></tr></tfoot>
               </table>
@@ -627,7 +906,7 @@ function AttendancePage() {
             )}
             <div className="mt-4 flex flex-wrap gap-3">
               <button onClick={downloadErrors} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium">Download error report</button>
-              <button disabled={confirmImport.isPending || preview.counts.validRecords === 0} onClick={() => confirmImport.mutate()} className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{confirmImport.isPending ? 'Saving…' : 'Confirm valid records'}</button>
+              <button disabled={confirmImport.isPending || preview.counts.validRecords === 0 || preview.employees.some((employee) => !employee.existsInCompany && missingEmployeeDetails(employee.employeeId))} onClick={() => confirmImport.mutate()} className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-medium text-white disabled:opacity-50">{confirmImport.isPending ? 'Saving…' : 'Confirm valid records'}</button>
               <button onClick={() => { setPreview(null); setRequestError(''); }} className="rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-medium">Discard preview</button>
             </div>
           </div>
@@ -693,7 +972,7 @@ function PayrollPage() {
       const url = URL.createObjectURL(fileData);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `payroll-report-${period}.xlsx`;
+      anchor.download = `payroll-report-${formatMonthForFilename(period)}.xlsx`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (requestError) {
@@ -706,7 +985,7 @@ function PayrollPage() {
       const url = URL.createObjectURL(fileData);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `salary-slip-${run.payPeriod}-${run.employee?.employeeId || run._id}.pdf`;
+      anchor.download = `salary-slip-${formatMonthForFilename(run.payPeriod)}-${run.employee?.employeeId || run._id}.pdf`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (requestError) {
@@ -899,7 +1178,7 @@ function ReportsPage() {
       const url = URL.createObjectURL(data);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `${name}${name === 'employees' ? '' : `-${period}`}.xlsx`;
+      anchor.download = `${name}${name === 'employees' ? '' : `-${formatMonthForFilename(period)}`}.xlsx`;
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (requestError) {

@@ -8,6 +8,7 @@ import PayrollRun from '../models/PayrollRun.js';
 import PayrollSetting from '../models/PayrollSetting.js';
 import { calculateEmployeePayroll } from '../services/payroll/calculateEmployeePayroll.js';
 import { evaluatePayrollFormula } from '../services/payroll/formulaEngine.js';
+import { formatPeriodForFilename } from '../utils/formatPeriodForFilename.js';
 import { payrollPeriodSchema, payrollSettingsSchema } from '../validators/payroll.js';
 
 const defaultSettings = {
@@ -39,7 +40,7 @@ const durationToHours = (duration) => {
 const calculateForPeriod = async (companyId, period) => {
   const { start, end, days } = periodDates(period);
   const [employees, settingsDocument, company] = await Promise.all([
-    Employee.find({ company: companyId, status: 'active', isDeleted: { $ne: true } }).lean(),
+    Employee.find({ company: companyId, isDeleted: { $ne: true } }).lean(),
     PayrollSetting.findOne({ company: companyId }).lean(),
     Company.findById(companyId).select('settings.currency').lean(),
   ]);
@@ -166,7 +167,7 @@ export const previewPayroll = async (req, res) => {
   if (!parsed.success) return res.status(400).json({ message: 'Pay period must use YYYY-MM format.' });
   try {
     const result = await calculateForPeriod(req.user.company, parsed.data.payPeriod);
-    if (result.calculations.length === 0) return res.status(422).json({ message: 'No active employees are available for this period.' });
+    if (result.calculations.length === 0) return res.status(422).json({ message: 'There are no employees in this company to calculate payroll.' });
     return res.json({
       payPeriod: parsed.data.payPeriod,
       employeeCount: result.calculations.length,
@@ -184,7 +185,7 @@ export const finalizePayroll = async (req, res) => {
   const batchId = crypto.randomUUID();
   try {
     const { calculations, settings } = await calculateForPeriod(req.user.company, parsed.data.payPeriod);
-    if (calculations.length === 0) return res.status(422).json({ message: 'No active employees are available for this period.' });
+    if (calculations.length === 0) return res.status(422).json({ message: 'There are no employees in this company to calculate payroll.' });
     const existing = await PayrollRun.exists({ company: req.user.company, payPeriod: parsed.data.payPeriod });
     if (existing) return res.status(409).json({ message: 'Payroll has already been finalized for this period.' });
 
@@ -274,7 +275,7 @@ export const downloadPayrollSlip = async (req, res) => {
     const employeeReference = String(run.employee?.employeeId || run._id).replace(/[^a-zA-Z0-9_-]/g, '_');
     res.set({
       'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="salary-slip-${run.payPeriod}-${employeeReference}.pdf"`,
+      'Content-Disposition': `attachment; filename="salary-slip-${formatPeriodForFilename(run.payPeriod)}-${employeeReference}.pdf"`,
       'Content-Length': buffer.length,
     });
     return res.send(buffer);

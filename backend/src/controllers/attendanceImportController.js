@@ -4,12 +4,59 @@ import Attendance from '../models/Attendance.js';
 import AttendanceImport from '../models/AttendanceImport.js';
 import Employee from '../models/Employee.js';
 import { parseAttendanceWorkbook } from '../services/excel/attendanceImport.js';
+import { employeeSchema } from '../validators/employee.js';
 
 const isValidPeriod = (period) => /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
 const toDate = (date) => new Date(`${date}T00:00:00.000Z`);
 const toHours = (duration) => {
   const match = /^(\d+):([0-5]\d)$/.exec(duration || '');
   return match ? Number(match[1]) + Number(match[2]) / 60 : null;
+};
+
+export const detectAttendanceEmployees = async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ message: 'Select an .xls or .xlsx file to scan.' });
+    const period = String(req.body.period || '');
+    if (!isValidPeriod(period)) {
+      return res.status(400).json({ message: 'Select a valid attendance month in YYYY-MM format.' });
+    }
+
+    const parsed = await parseAttendanceWorkbook(req.file.buffer, { period });
+    const sourceHash = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    const existingImport = await AttendanceImport.findOne({
+      company: req.user.company,
+      period: parsed.period,
+      sourceHash,
+    }).select('_id status createdAt sourceFileName period');
+    if (existingImport) {
+      return res.status(409).json({
+        message: 'This file has already been submitted for this month.',
+        import: existingImport,
+      });
+    }
+
+    const employeeIds = [...new Set(parsed.employees.map((employee) => employee.employeeId).filter(Boolean))];
+    const existingEmployees = await Employee.find({
+      company: req.user.company,
+      employeeId: { $in: employeeIds },
+      isDeleted: { $ne: true },
+    }).select('employeeId');
+    const existingEmployeeIds = new Set(existingEmployees.map((employee) => employee.employeeId));
+
+    return res.json({
+      sourceFileName: path.basename(req.file.originalname).slice(0, 255),
+      period: parsed.period,
+      employees: parsed.employees.map((employee) => ({
+        ...employee,
+        existsInCompany: existingEmployeeIds.has(employee.employeeId),
+      })),
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'This file has already been submitted for this month.' });
+    }
+    return res.status(400).json({ message: error.message || 'Attendance workbook scan failed.' });
+  }
 };
 
 export const previewAttendanceImport = async (req, res) => {
@@ -20,12 +67,13 @@ export const previewAttendanceImport = async (req, res) => {
       return res.status(400).json({ message: 'Select a valid attendance month in YYYY-MM format.' });
     }
 
+    const parsed = await parseAttendanceWorkbook(req.file.buffer, { period });
     const sourceHash = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
     const existingImport = await AttendanceImport.findOne({
       company: req.user.company,
-      period,
+      period: parsed.period,
       sourceHash,
-    }).select('_id status createdAt');
+    }).select('_id status createdAt sourceFileName period');
     if (existingImport) {
       return res.status(409).json({
         message: 'This file has already been submitted for this month.',
@@ -33,7 +81,6 @@ export const previewAttendanceImport = async (req, res) => {
       });
     }
 
-    const parsed = await parseAttendanceWorkbook(req.file.buffer, { period });
     const employeeIds = [...new Set(parsed.employees.map((employee) => employee.employeeId).filter(Boolean))];
     const existingEmployees = await Employee.find({
       company: req.user.company,
@@ -47,7 +94,6 @@ export const previewAttendanceImport = async (req, res) => {
     const stagedRecords = parsed.records.map((record) => {
       const key = `${record.employeeId}:${record.date}`;
       const rowErrors = record.valid === false ? [record.error || 'Invalid attendance record.'] : [];
-      if (!employeeByCode.has(record.employeeId)) rowErrors.push('Employee ID is not in this company.');
       if (seenRecords.has(key)) rowErrors.push('Duplicate employee/date record in this workbook.');
       seenRecords.add(key);
 
@@ -63,8 +109,8 @@ export const previewAttendanceImport = async (req, res) => {
       warnings.push({ message: 'Some workbook employees are not in the employee master.', employeeIds: unknownEmployeeIds });
     }
 
-    const periodStart = toDate(`${period}-01`);
-    const [year, month] = period.split('-').map(Number);
+    const periodStart = toDate(`${parsed.period}-01`);
+    const [year, month] = parsed.period.split('-').map(Number);
     const periodEnd = new Date(Date.UTC(year, month, 1));
     const mappedEmployeeObjectIds = existingEmployees.map((employee) => employee._id);
     const existingAttendance = await Attendance.find({
@@ -105,7 +151,7 @@ export const previewAttendanceImport = async (req, res) => {
 
     const attendanceImport = await AttendanceImport.create({
       company: req.user.company,
-      period,
+      period: parsed.period,
       sourceFileName: path.basename(req.file.originalname).slice(0, 255),
       sourceHash,
       worksheet: parsed.worksheet,
@@ -166,30 +212,40 @@ export const confirmAttendanceImport = async (req, res) => {
     });
     let employeeByCode = new Map(employees.map((employee) => [employee.employeeId, employee]));
 
-    if (req.body.createMissingEmployees === true) {
-      const missing = attendanceImport.employees.filter((employee) => !employeeByCode.has(employee.employeeId) && employee.name);
-      for (const employee of missing) {
-        const [firstName, ...lastParts] = employee.name.trim().split(/\s+/);
-        const created = await Employee.create({
-          company: req.user.company,
+    const submittedEmployees = Array.isArray(req.body?.newEmployees) ? req.body.newEmployees : [];
+    const suppliedEmployees = new Map(
+      submittedEmployees
+        .filter((employee) => employee && typeof employee === 'object' && typeof employee.employeeId === 'string')
+        .map((employee) => [employee.employeeId, employee])
+    );
+    const missingEmployees = attendanceImport.employees.filter((employee) => !employeeByCode.has(employee.employeeId));
+    const employeeDetails = [];
+    for (const employee of missingEmployees) {
+      const details = suppliedEmployees.get(employee.employeeId);
+      const parsedDetails = employeeSchema.safeParse({
+        ...details,
+        department: typeof details?.department === 'string' && details.department.trim() || 'Unassigned',
+        designation: typeof details?.designation === 'string' && details.designation.trim() || 'Unassigned',
+      });
+      if (!parsedDetails.success || parsedDetails.data.employeeId !== employee.employeeId) {
+        attendanceImport.status = 'preview';
+        await attendanceImport.save();
+        return res.status(400).json({
+          message: `Enter valid details for new employee ${employee.employeeId} before confirming the import.`,
           employeeId: employee.employeeId,
-          firstName: firstName || 'Unknown',
-          lastName: lastParts.join(' ') || '-',
-          department: employee.department || 'Unassigned',
-          designation: 'Unassigned',
-          baseSalary: 0,
-          status: 'active',
         });
-        createdEmployeeIds.push(created._id);
-        employeeByCode.set(created.employeeId, created);
       }
+      employeeDetails.push(parsedDetails.data);
+    }
+
+    for (const details of employeeDetails) {
+      const created = await Employee.create({ ...details, company: req.user.company });
+      createdEmployeeIds.push(created._id);
+      employeeByCode.set(created.employeeId, created);
     }
 
     const recordsToSave = attendanceImport.records.filter((record) => {
-      if (!employeeByCode.has(record.employeeId)) return false;
-      if (record.valid) return true;
-      return req.body.createMissingEmployees === true
-        && record.error === 'Employee ID is not in this company.';
+      return record.valid && employeeByCode.has(record.employeeId);
     });
     const candidateKeys = new Set();
     const duplicateKeys = new Set();
@@ -261,6 +317,10 @@ export const confirmAttendanceImport = async (req, res) => {
       importId: attendanceImport._id,
       importedRecords: docs.length,
       skippedRecords: attendanceImport.records.length - docs.length,
+      newEmployees: employeeDetails.map(({ employeeId, firstName, lastName }) => ({
+        employeeId,
+        name: `${firstName} ${lastName}`.trim(),
+      })),
     });
   } catch (error) {
     await Attendance.deleteMany({ importId: req.params.id, company: req.user.company });
@@ -288,5 +348,34 @@ export const listAttendanceImports = async (req, res) => {
     return res.json(imports);
   } catch (error) {
     return res.status(500).json({ message: 'Failed to load import history.', error: error.message });
+  }
+};
+
+export const deleteAttendanceImport = async (req, res) => {
+  try {
+    if (!/^[\da-f]{24}$/i.test(req.params.id)) {
+      return res.status(400).json({ message: 'Invalid attendance import.' });
+    }
+
+    const attendanceImport = await AttendanceImport.findOne({
+      _id: req.params.id,
+      company: req.user.company,
+    });
+    if (!attendanceImport) return res.status(404).json({ message: 'Attendance import not found.' });
+    if (attendanceImport.status === 'confirming') {
+      return res.status(409).json({ message: 'This attendance import is being confirmed. Try again shortly.' });
+    }
+
+    const deletion = attendanceImport.status === 'confirmed'
+      ? await Attendance.deleteMany({ company: req.user.company, importId: attendanceImport._id })
+      : { deletedCount: 0 };
+    await AttendanceImport.deleteOne({ _id: attendanceImport._id, company: req.user.company });
+
+    return res.json({
+      message: 'Previous import removed. Employee profiles and unrelated attendance were kept.',
+      removedAttendanceRecords: deletion.deletedCount || 0,
+    });
+  } catch (error) {
+    return res.status(500).json({ message: 'Failed to remove the previous attendance import.', error: error.message });
   }
 };

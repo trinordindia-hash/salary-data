@@ -307,16 +307,45 @@ const findSaiReportPeriod = (rows) => {
   return null;
 };
 
+const detectPeriodFromDateColumns = (rows) => {
+  let detected = null;
+  for (const row of rows) {
+    const periods = new Map();
+    for (const value of row || []) {
+      let date = null;
+      if (value instanceof Date && !Number.isNaN(value.getTime())) {
+        date = value;
+      } else if (typeof value === 'number' && value >= 20000) {
+        const excelDate = XLSX.SSF.parse_date_code(value);
+        if (excelDate) date = new Date(Date.UTC(excelDate.y, excelDate.m - 1, excelDate.d));
+      } else {
+        const text = asText(value);
+        if (/^\d{1,2}[/-]\d{1,2}[/-]\d{4}$/.test(text)) {
+          date = dateFromCell(text, { year: 2000, month: 1, daysInMonth: 31 });
+        } else {
+          const namedMonth = /^(\d{1,2})[\s/-]+([a-z]{3,9})[\s/-]+(\d{4})$/i.exec(text);
+          if (namedMonth) date = dateFromCell(text, { year: Number(namedMonth[3]), month: 1, daysInMonth: 31 });
+        }
+      }
+      if (!date) continue;
+      const period = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+      if (!periods.has(period)) periods.set(period, new Set());
+      periods.get(period).add(date.toISOString().slice(0, 10));
+    }
+    for (const [period, dates] of periods) {
+      const count = dates.size;
+      if (count > (detected?.count || 0)) detected = { period, count };
+    }
+  }
+  return detected && detected.count >= 15 ? detected.period : null;
+};
+
 const parseSaiAsianSheet = (rows, periodInfo, sheetName) => {
   const hasEmployeeCodeLabel = rows.some((row) => row.some((value) => saiEmployeeCodeLabel.test(normalizeSaiLabel(value))));
   const hasSaiSummary = rows.some((row) => row.some((value) => saiSummaryPattern.test(asText(value))));
   if (!hasEmployeeCodeLabel || !hasSaiSummary) return null;
 
-  const reportPeriod = findSaiReportPeriod(rows);
-  if (reportPeriod && (reportPeriod.year !== periodInfo.year || reportPeriod.month !== periodInfo.month)) {
-    throw new Error(`This workbook covers ${reportPeriod.year}-${String(reportPeriod.month).padStart(2, '0')}; select that month to preview it.`);
-  }
-  const dateHeader = findDateHeader(rows, { ...periodInfo, year: reportPeriod?.year ?? periodInfo.year });
+  const dateHeader = findDateHeader(rows, periodInfo);
   const employeeHeaders = rows
     .map((row, rowIndex) => findSaiEmployeeHeader(row, rowIndex))
     .filter(Boolean);
@@ -596,7 +625,7 @@ const parseGenericRepeatedBlockSheet = (rows, periodInfo, sheetName) => {
 };
 
 export const parseAttendanceWorkbook = async (buffer, { period } = {}) => {
-  const periodInfo = parsePeriod(period);
+  parsePeriod(period);
   let workbook;
   try {
     workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, dense: true, sheetRows: 5000 });
@@ -613,6 +642,11 @@ export const parseAttendanceWorkbook = async (buffer, { period } = {}) => {
       }
     }
     const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, raw: true, defval: null });
+    const reportPeriod = findSaiReportPeriod(rows);
+    const detectedPeriod = reportPeriod
+      ? `${reportPeriod.year}-${String(reportPeriod.month).padStart(2, '0')}`
+      : detectPeriodFromDateColumns(rows);
+    const periodInfo = parsePeriod(detectedPeriod || period);
     const saiParsed = parseSaiAsianSheet(rows, periodInfo, sheetName);
     if (saiParsed) return saiParsed;
     const genericParsed = parseGenericRepeatedBlockSheet(rows, periodInfo, sheetName);

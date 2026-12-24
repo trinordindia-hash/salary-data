@@ -94,6 +94,28 @@ test('reads legacy BIFF8 .xls workbooks', async () => {
   assert.equal(parsed.records[30].date, '2026-10-31');
 });
 
+test('detects the workbook month from explicit date columns instead of the selected month', async () => {
+  const statuses = Array.from({ length: 31 }, () => 'P');
+  const dates = Array.from({ length: 31 }, (_, index) => new Date(Date.UTC(2026, 9, index + 1)));
+  const rows = [
+    [null, ...dates],
+    ...makeEmployeeBlock({
+      id: 'EMP-12',
+      name: 'Workbook Month Employee',
+      department: 'Operations',
+      statuses,
+      present: 31,
+      absent: 0,
+      shift: '08:00-16:00',
+    }),
+  ];
+
+  const parsed = await parseAttendanceWorkbook(buildWorkbook(rows), { period: '2026-11' });
+  assert.equal(parsed.period, '2026-10');
+  assert.equal(parsed.records[0].date, '2026-10-01');
+  assert.equal(parsed.records.at(-1).date, '2026-10-31');
+});
+
 test('parses the actual SAI ASIAN October 2026 workbook', {
   skip: process.env.SAI_ASIAN_WORKBOOK ? false : 'Set SAI_ASIAN_WORKBOOK to the customer .xls file.',
 }, async () => {
@@ -133,10 +155,8 @@ test('parses the actual SAI ASIAN October 2026 workbook', {
   }
   assert.equal(parsed.records.some((record) => record.originalStatus === 'P(Late)' && record.status === 'present'), true);
   assert.equal(parsed.records.some((record) => record.originalStatus === 'P(Early)' && record.status === 'present'), true);
-  await assert.rejects(
-    () => parseAttendanceWorkbook(buffer, { period: '2026-11' }),
-    /This workbook covers 2026-10/
-  );
+  const detectedMonth = await parseAttendanceWorkbook(buffer, { period: '2026-11' });
+  assert.equal(detectedMonth.period, '2026-10');
 });
 
 test('rejects invalid reporting periods and unsupported status values', async () => {

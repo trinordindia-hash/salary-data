@@ -54,6 +54,71 @@ export const createEmployee = async (req, res) => {
   }
 };
 
+export const createEmployees = async (req, res) => {
+  const createdEmployeeIds = [];
+  try {
+    if (!Array.isArray(req.body?.employees) || req.body.employees.length === 0) {
+      return res.status(400).json({ message: 'Provide at least one employee to save.' });
+    }
+
+    const employees = [];
+    for (const [index, employee] of req.body.employees.entries()) {
+      const parsed = employeeSchema.safeParse({
+        ...employee,
+        department: typeof employee?.department === 'string' && employee.department.trim() || 'Unassigned',
+        designation: typeof employee?.designation === 'string' && employee.designation.trim() || 'Unassigned',
+      });
+      if (!parsed.success) {
+        return res.status(400).json({
+          message: `Invalid employee details for entry ${index + 1}.`,
+          errors: parsed.error.flatten(),
+        });
+      }
+      employees.push(parsed.data);
+    }
+
+    const employeeIds = employees.map((employee) => employee.employeeId);
+    if (new Set(employeeIds).size !== employeeIds.length) {
+      return res.status(400).json({ message: 'Each employee must have a unique employee ID.' });
+    }
+
+    const existingEmployees = await Employee.find({
+      company: req.user.company,
+      employeeId: { $in: employeeIds },
+      isDeleted: { $ne: true },
+    }).select('employeeId');
+    const existingEmployeeIds = new Set(existingEmployees.map((employee) => employee.employeeId));
+    const employeesToCreate = employees.filter((employee) => !existingEmployeeIds.has(employee.employeeId));
+
+    for (const employee of employeesToCreate) {
+      const created = await Employee.create({ ...employee, company: req.user.company });
+      createdEmployeeIds.push(created._id);
+    }
+
+    return res.status(201).json({
+      message: 'Employees saved.',
+      count: createdEmployeeIds.length,
+      alreadyExists: existingEmployees.map((employee) => employee.employeeId),
+    });
+  } catch (error) {
+    if (createdEmployeeIds.length) {
+      try {
+        await Employee.deleteMany({ _id: { $in: createdEmployeeIds }, company: req.user.company });
+      } catch (cleanupError) {
+        return res.status(500).json({
+          message: 'Saving employees failed and newly created profiles could not be rolled back.',
+          error: error.message,
+          cleanupError: cleanupError.message,
+        });
+      }
+    }
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'An employee with this ID already exists in your company.' });
+    }
+    return res.status(500).json({ message: 'Failed to save employees.', error: error.message });
+  }
+};
+
 export const getEmployee = async (req, res) => {
   try {
     const employee = await Employee.findOne({

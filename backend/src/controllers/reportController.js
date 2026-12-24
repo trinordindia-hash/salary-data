@@ -2,9 +2,10 @@ import ExcelJS from 'exceljs';
 import Attendance from '../models/Attendance.js';
 import Employee from '../models/Employee.js';
 import PayrollRun from '../models/PayrollRun.js';
+import { formatPeriodForFilename } from '../utils/formatPeriodForFilename.js';
 
 const isValidPeriod = (period) => /^\d{4}-(0[1-9]|1[0-2])$/.test(period || '');
-const filename = (report, period) => `${report}-${period}.xlsx`;
+const filename = (report, period) => `${report}-${formatPeriodForFilename(period)}.xlsx`;
 
 const sendWorkbook = async (res, workbook, report, period) => {
   const buffer = await workbook.xlsx.writeBuffer();
